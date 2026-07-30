@@ -1,0 +1,421 @@
+{
+  "name": "DW_Reportes_Ejecutivos_MySQL",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "dw-reporte-ejecutivo",
+        "httpMethod": "GET",
+        "responseMode": "responseNode"
+      },
+      "name": "Webhook - Solicitar reporte ejecutivo",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Manual - Ejecutar reporte ejecutivo",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "chooseBranch",
+        "output": "input1"
+      },
+      "name": "Merge - Unificar disparadores",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        420,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_listar_estado();"
+      },
+      "name": "MySQL - CALL sp_dw_listar_estado",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        40
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_dashboard();"
+      },
+      "name": "MySQL - CALL sp_dw_dashboard",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        150
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_resumen_general();"
+      },
+      "name": "MySQL - CALL sp_dw_resumen_general",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        260
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_resumen_ventas();"
+      },
+      "name": "MySQL - CALL sp_dw_resumen_ventas",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        370
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_resumen_compras();"
+      },
+      "name": "MySQL - CALL sp_dw_resumen_compras",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        480
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_top_empresas();"
+      },
+      "name": "MySQL - CALL sp_dw_top_empresas",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        590
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_top_clientes();"
+      },
+      "name": "MySQL - CALL sp_dw_top_clientes",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        700
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_liquidacion();"
+      },
+      "name": "MySQL - CALL sp_dw_liquidacion",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        810
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst reporte = {\n  generado_en: new Date().toISOString(),\n  estado_dw: $('MySQL - CALL sp_dw_listar_estado').all().map(i => i.json),\n  dashboard: $('MySQL - CALL sp_dw_dashboard').all().map(i => i.json),\n  resumen_general: $('MySQL - CALL sp_dw_resumen_general').all().map(i => i.json),\n  resumen_ventas: $('MySQL - CALL sp_dw_resumen_ventas').all().map(i => i.json),\n  resumen_compras: $('MySQL - CALL sp_dw_resumen_compras').all().map(i => i.json),\n  top_empresas: $('MySQL - CALL sp_dw_top_empresas').all().map(i => i.json),\n  top_clientes: $('MySQL - CALL sp_dw_top_clientes').all().map(i => i.json),\n  liquidacion: $('MySQL - CALL sp_dw_liquidacion').all().map(i => i.json)\n};\nreturn [{ json: reporte }];"
+      },
+      "name": "Code - Consolidar reporte ejecutivo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        380
+      ],
+      "notes": "Referencia cada nodo MySQL por nombre para armar un solo JSON con todo el reporte"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "name": "Respond to Webhook - Reporte JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1140,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#bi-contable-reportes",
+        "text": "📊 Reporte ejecutivo generado ({{$json.generado_en}}). Ventas totales registradas: {{$json.dashboard[0].ventas}}, Compras: {{$json.dashboard[0].compras}}."
+      },
+      "name": "Slack - Enviar resumen del reporte",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        460
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "cred_slack",
+          "name": "Slack BI"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook - Solicitar reporte ejecutivo": {
+      "main": [
+        [
+          {
+            "node": "Merge - Unificar disparadores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual - Ejecutar reporte ejecutivo": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Merge - Unificar disparadores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge - Unificar disparadores": {
+      "main": [
+        [
+          {
+            "node": "MySQL - CALL sp_dw_listar_estado",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MySQL - CALL sp_dw_dashboard",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MySQL - CALL sp_dw_resumen_general",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MySQL - CALL sp_dw_resumen_ventas",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MySQL - CALL sp_dw_resumen_compras",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MySQL - CALL sp_dw_top_empresas",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MySQL - CALL sp_dw_top_clientes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MySQL - CALL sp_dw_liquidacion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_listar_estado": {
+      "main": [
+        [
+          {
+            "node": "Code - Consolidar reporte ejecutivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_dashboard": {
+      "main": [
+        [
+          {
+            "node": "Code - Consolidar reporte ejecutivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_resumen_general": {
+      "main": [
+        [
+          {
+            "node": "Code - Consolidar reporte ejecutivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_resumen_ventas": {
+      "main": [
+        [
+          {
+            "node": "Code - Consolidar reporte ejecutivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_resumen_compras": {
+      "main": [
+        [
+          {
+            "node": "Code - Consolidar reporte ejecutivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_top_empresas": {
+      "main": [
+        [
+          {
+            "node": "Code - Consolidar reporte ejecutivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_top_clientes": {
+      "main": [
+        [
+          {
+            "node": "Code - Consolidar reporte ejecutivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_liquidacion": {
+      "main": [
+        [
+          {
+            "node": "Code - Consolidar reporte ejecutivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Consolidar reporte ejecutivo": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook - Reporte JSON",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack - Enviar resumen del reporte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/La_Paz"
+  }
+}

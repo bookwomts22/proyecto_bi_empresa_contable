@@ -1,0 +1,342 @@
+{
+  "name": "DW_Mantenimiento_Seguro_MySQL",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Manual - Ejecutar mantenimiento DW",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_listar_estado();"
+      },
+      "name": "MySQL - CALL sp_dw_listar_estado",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        440,
+        300
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      },
+      "notes": "Solo lee conteos por tabla, no modifica nada"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_verificar_integridad();"
+      },
+      "name": "MySQL - CALL sp_dw_verificar_integridad",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      },
+      "notes": "Detecta filas huerfanas (FK sin coincidencia en dimension)"
+    },
+    {
+      "parameters": {
+        "jsCode": "let total = 0;\nfor (const item of $input.all()) {\n  total += Number(item.json.filas_huerfanas || 0);\n}\nreturn [{ json: { total_huerfanos: total } }];"
+      },
+      "name": "Code - Sumar total de filas huerfanas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.total_huerfanos}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Hay filas huerfanas",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#bi-contable-alertas",
+        "text": "⚠️ Se detectaron {{$json.total_huerfanos}} filas huerfanas en el DW (FK sin coincidencia). No se ejecuta la limpieza hasta revisar. Corre sp_dw_verificar_integridad manualmente para ver el detalle por tabla."
+      },
+      "name": "Slack - Alerta datos huerfanos detectados",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        200
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "cred_slack",
+          "name": "Slack BI"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "name": "NoOp - Detenido por datos huerfanos",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_limpiar_seguro('SIMULAR');"
+      },
+      "name": "MySQL - CALL sp_dw_limpiar_seguro (SIMULAR)",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        1320,
+        400
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      },
+      "notes": "Solo registra conteos en dw_auditoria_estado, no borra nada todavia"
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "webhookSuffix": "confirmar-limpieza-dw"
+      },
+      "name": "Wait - Confirmacion manual antes de borrar",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        400
+      ],
+      "notes": "El flujo se pausa aqui. Para continuar y ejecutar la limpieza real hay que llamar el webhook de resume que n8n genera para este nodo."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CALL sp_dw_limpiar_seguro('CONFIRMAR');"
+      },
+      "name": "MySQL - CALL sp_dw_limpiar_seguro (CONFIRMAR)",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        1760,
+        400
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      },
+      "notes": "Limpieza real: hechos primero, dimensiones despues, sin desactivar FOREIGN_KEY_CHECKS"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM dw_auditoria_estado ORDER BY ejecutado_en DESC LIMIT 20;"
+      },
+      "name": "MySQL - Ver historial de auditoria",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        1980,
+        400
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "cred_mysql_datahouse",
+          "name": "MySQL Datahouse"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#bi-contable-alertas",
+        "text": "✅ Limpieza segura del DW ejecutada correctamente ({{$now}}). Revisar dw_auditoria_estado para el detalle de conteos antes/despues."
+      },
+      "name": "Slack - Notificar limpieza completada",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        400
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "cred_slack",
+          "name": "Slack BI"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Manual - Ejecutar mantenimiento DW": {
+      "main": [
+        [
+          {
+            "node": "MySQL - CALL sp_dw_listar_estado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_listar_estado": {
+      "main": [
+        [
+          {
+            "node": "MySQL - CALL sp_dw_verificar_integridad",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_verificar_integridad": {
+      "main": [
+        [
+          {
+            "node": "Code - Sumar total de filas huerfanas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Sumar total de filas huerfanas": {
+      "main": [
+        [
+          {
+            "node": "IF - Hay filas huerfanas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Hay filas huerfanas": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alerta datos huerfanos detectados",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "MySQL - CALL sp_dw_limpiar_seguro (SIMULAR)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Alerta datos huerfanos detectados": {
+      "main": [
+        [
+          {
+            "node": "NoOp - Detenido por datos huerfanos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_limpiar_seguro (SIMULAR)": {
+      "main": [
+        [
+          {
+            "node": "Wait - Confirmacion manual antes de borrar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - Confirmacion manual antes de borrar": {
+      "main": [
+        [
+          {
+            "node": "MySQL - CALL sp_dw_limpiar_seguro (CONFIRMAR)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - CALL sp_dw_limpiar_seguro (CONFIRMAR)": {
+      "main": [
+        [
+          {
+            "node": "MySQL - Ver historial de auditoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MySQL - Ver historial de auditoria": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notificar limpieza completada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/La_Paz"
+  }
+}

@@ -1,0 +1,141 @@
+# ============================================================================
+# STACK DE STREAMING - Captura de cambios (CDC) del OLTP dyjdb hacia Kafka
+# Uso: para eventos de negocio casi en tiempo real (ventas, cierres, aprobaciones)
+# que alimentan tanto la capa Bronze del Lakehouse como alertas operativas.
+#
+# CAMBIOS respecto a la version original:
+#  - Volumenes persistentes en zookeeper y kafka (sin esto, un restart borra
+#    los offsets de Debezium y fuerza un snapshot completo de produccion)
+#  - Healthchecks + "condition: service_healthy" en los depends_on, para que
+#    kafka-connect no intente arrancar antes de que kafka acepte conexiones
+#  - restart: unless-stopped en todos los servicios
+#  - CONNECT_CONFIG_PROVIDERS configurado para que ${env:VAR} SI se resuelva
+#    (la imagen base de Debezium NO trae esto activado por defecto)
+#  - Variables sensibles movidas a un .env (ver abajo)
+# ============================================================================
+
+services:
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    restart: unless-stopped
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    ports: ["2181:2181"]
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_log:/var/lib/zookeeper/log
+    healthcheck:
+      test: ["CMD-SHELL", "echo ruok | nc -w 2 localhost 2181 | grep imok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    restart: unless-stopped
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    ports: ["9092:9092", "29092:29092"]
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka-connect:
+    image: debezium/connect:2.6
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: dyjdb-connect-cluster
+      CONFIG_STORAGE_TOPIC: dyjdb_connect_configs
+      OFFSET_STORAGE_TOPIC: dyjdb_connect_offsets
+      STATUS_STORAGE_TOPIC: dyjdb_connect_status
+      # --- Necesario para que "${env:DEBEZIUM_DB_PASSWORD}" se resuelva ---
+      # La imagen debezium/connect trae el JAR de config providers incluido
+      # desde 1.7+, solo falta declararlo explicitamente:
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      # La password real se toma del .env de este compose (ver mas abajo)
+      DEBEZIUM_DB_PASSWORD: ${DEBEZIUM_DB_PASSWORD}
+    ports: ["8083:8083"]
+    volumes:
+      - kafka_connect_data:/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/connectors || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.6.0
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
+    ports: ["8081:8081"]
+    # NOTA: el connector actual usa JsonConverter, no Avro, por lo que este
+    # servicio no esta siendo usado todavia. Dejalo si pensas migrar a Avro
+    # (recomendado para validar esquemas), o comentalo si no lo vas a usar
+    # para no gastar recursos de mas.
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-connect:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: dyjdb-cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: connect
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://kafka-connect:8083
+      # --- Autenticacion basica, antes estaba expuesto sin login ---
+      AUTH_TYPE: LOGIN_FORM
+      SPRING_SECURITY_USER_NAME: ${KAFKA_UI_USER}
+      SPRING_SECURITY_USER_PASSWORD: ${KAFKA_UI_PASSWORD}
+    ports: ["8080:8080"]
+
+volumes:
+  zookeeper_data:
+  zookeeper_log:
+  kafka_data:
+  kafka_connect_data:
+
+# ============================================================================
+# Crear un archivo .env junto a este docker-compose.yml con:
+#
+#   DEBEZIUM_DB_PASSWORD=la_password_real_de_debezium_cdc
+#   KAFKA_UI_USER=admin
+#   KAFKA_UI_PASSWORD=una_password_fuerte_aca
+#
+# El .env NO debe subirse a git (agregalo a .gitignore).
+#
+# PENDIENTE FUERA DE ESTE ARCHIVO (no se puede resolver solo con compose):
+#  - TLS/SASL en Kafka si esto corre en un servidor accesible por red y no
+#    solo en tu maquina local -- ahora mismo todo viaja en texto plano.
+#  - Confirmar en MySQL (host-oltp) que esten activos:
+#      log_bin = ON
+#      binlog_format = ROW
+#      binlog_row_image = FULL
+#    Sin esto Debezium no puede arrancar el connector.
+# ============================================================================

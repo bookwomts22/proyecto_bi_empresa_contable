@@ -1,0 +1,1355 @@
+{
+  "name": "BI_Contable_ETL_Orquestacion_Completo",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "name": "Cron - Cada Hora (Hechos incrementales)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 3 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Cron - Diario 03:00 (Dimensiones + Gold + full refresh)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "path": "bi-contable-reproceso",
+        "httpMethod": "POST",
+        "responseMode": "onReceived"
+      },
+      "name": "Webhook - Disparo manual (reproceso ad-hoc)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "run_id",
+              "value": "={{$now.format('yyyyMMddHHmmss')}}_{{$workflow.id}}",
+              "type": "string"
+            },
+            {
+              "name": "started_at",
+              "value": "={{$now.toISO()}}",
+              "type": "string"
+            },
+            {
+              "name": "trigger_source",
+              "value": "={{$json.headers ? 'webhook' : ($now.hour === 3 ? 'diario' : 'horario')}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "Set - Metadata de ejecucion",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": "public",
+        "table": "etl_audit_log",
+        "columns": "run_id, trigger_source, started_at, status",
+        "additionalFields": {}
+      },
+      "name": "Postgres - Log inicio de ejecucion",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        340
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_dw_postgres",
+          "name": "DW Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "command": "python /opt/lakehouse/pipeline_bronze.py --modo incremental --run-id {{$json.run_id}}"
+      },
+      "name": "Bronze - Ingesta incremental",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        880,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 15000,
+      "notes": "Reintenta hasta 3 veces con 15s de espera antes de escalar a error"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.exitCode}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Bronze OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(*) AS filas, MAX(fecha_carga) AS ultima_carga FROM bronze.fact_ventas_raw WHERE fecha_carga >= now() - interval '2 hours'"
+      },
+      "name": "Data Quality - Conteo filas Bronze",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1320,
+        160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_lakehouse",
+          "name": "Lakehouse Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.filas}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Bronze filas suficientes (>0)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "command": "python /opt/lakehouse/pipeline_silver.py --run-id {{$json.run_id}}"
+      },
+      "name": "Silver - Limpieza y SCD2",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        160
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.exitCode}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Silver OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(*) AS registros_invalidos FROM silver.fact_ventas WHERE sk_empresa IS NULL OR importe_total IS NULL OR id_tiempo IS NULL"
+      },
+      "name": "Data Quality - Nulos criticos Silver",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2200,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_lakehouse",
+          "name": "Lakehouse Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.registros_invalidos}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Silver sin registros invalidos",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "command": "python /opt/lakehouse/pipeline_gold.py --run-id {{$json.run_id}}"
+      },
+      "name": "Gold - Marts de negocio",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.exitCode}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Gold OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $getWorkflowStaticData('global').sqlEtlDimensiones }}"
+      },
+      "name": "DW - Ejecutar 01_etl_carga_dimensiones.sql",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3080,
+        40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_dw_postgres",
+          "name": "DW Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $getWorkflowStaticData('global').sqlEtlHechos }}"
+      },
+      "name": "DW - Ejecutar 02_etl_carga_hechos.sql",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3300,
+        40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_dw_postgres",
+          "name": "DW Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "REFRESH MATERIALIZED VIEW CONCURRENTLY vw_ss_ventas_mensuales; REFRESH MATERIALIZED VIEW CONCURRENTLY vw_ss_compras_mensuales; REFRESH MATERIALIZED VIEW CONCURRENTLY vw_ss_liquidacion_fiscal; REFRESH MATERIALIZED VIEW CONCURRENTLY vw_ss_control_sla;"
+      },
+      "name": "DW - Refresh vistas materializadas vw_ss_*",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3520,
+        40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_dw_postgres",
+          "name": "DW Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.exitCode}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Carga DW OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "command": "python /opt/kafka/productor_alertas_negocio.py --run-id {{$json.run_id}}"
+      },
+      "name": "Kafka - Publicar alertas de cierre atrasado",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        3080,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT empresa, gestion, mes, iva FROM vw_ss_liquidacion_fiscal WHERE iva < 0"
+      },
+      "name": "Postgres - Check saldo_iva negativo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3300,
+        340
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_dw_postgres",
+          "name": "DW Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.length}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Hay saldo IVA negativo",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#bi-contable-alertas",
+        "text": "⚠️ Se detectaron {{$json.length}} empresas con saldo IVA negativo. Revisar vw_ss_liquidacion_fiscal."
+      },
+      "name": "Slack - Alerta saldo IVA negativo",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        3740,
+        340
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "cred_slack",
+          "name": "Slack BI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT responsable, dias_pendiente FROM vw_control_pendientes WHERE dias_pendiente > 10"
+      },
+      "name": "Postgres - Check cierres pendientes >10 dias",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3300,
+        460
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_dw_postgres",
+          "name": "DW Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.length}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        }
+      },
+      "name": "IF - Hay pendientes criticos",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#bi-contable-alertas",
+        "text": "⏰ {{$json.length}} cierres llevan mas de 10 dias pendientes de aprobacion."
+      },
+      "name": "Slack - Alerta cierres pendientes criticos",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        3740,
+        460
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "cred_slack",
+          "name": "Slack BI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "datasets",
+              "value": "=[{{$json.dsVentas}},{{$json.dsCompras}},{{$json.dsFiscal}},{{$json.dsSla}},{{$json.dsActivos}}]",
+              "type": "array"
+            }
+          ]
+        }
+      },
+      "name": "Set - Lista de datasets Superset a refrescar",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3960,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1
+      },
+      "name": "SplitInBatches - Uno por dataset",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        4180,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://superset:8088/api/v1/security/login",
+        "method": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "username",
+              "value": "={{$credentials.username}}"
+            },
+            {
+              "name": "password",
+              "value": "={{$credentials.password}}"
+            },
+            {
+              "name": "provider",
+              "value": "db"
+            }
+          ]
+        }
+      },
+      "name": "Superset - Login (obtener token)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4400,
+        40
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cred_superset_token",
+          "name": "Superset API Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=http://superset:8088/api/v1/dataset/{{$json.datasetId}}/refresh",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Superset - Refrescar metadatos de dataset",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4620,
+        40
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cred_superset_token",
+          "name": "Superset API Token"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "url": "=http://superset:8088/api/v1/dataset/{{$json.datasetId}}/cache",
+        "method": "DELETE",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "name": "Superset - Invalidar cache (Redis)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4840,
+        40
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cred_superset_token",
+          "name": "Superset API Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "failed_stage",
+              "value": "Bronze",
+              "type": "string"
+            },
+            {
+              "name": "failed_at",
+              "value": "={{$now.toISO()}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "Set - Error en etapa Bronze",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1100,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "failed_stage",
+              "value": "Silver",
+              "type": "string"
+            },
+            {
+              "name": "failed_at",
+              "value": "={{$now.toISO()}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "Set - Error en etapa Silver",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1320,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "failed_stage",
+              "value": "Gold",
+              "type": "string"
+            },
+            {
+              "name": "failed_at",
+              "value": "={{$now.toISO()}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "Set - Error en etapa Gold",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1540,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "failed_stage",
+              "value": "Carga DW",
+              "type": "string"
+            },
+            {
+              "name": "failed_at",
+              "value": "={{$now.toISO()}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "Set - Error en etapa Carga DW",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1760,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": "public",
+        "table": "etl_audit_log",
+        "updateKey": "run_id",
+        "columns": "status, failed_stage, failed_at, error_detail"
+      },
+      "name": "Postgres - Log fallo en etapa",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1980,
+        700
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_dw_postgres",
+          "name": "DW Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#bi-contable-alertas",
+        "text": "🔴 Fallo en el pipeline ETL BI Contable ({{$now}}). Etapa: {{$json.failed_stage}}. Run ID: {{$json.run_id}}. Revisar logs de n8n."
+      },
+      "name": "Slack - Notificar fallo al equipo de datos",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        700
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "cred_slack",
+          "name": "Slack BI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "alertas-bi@firma.com",
+        "toEmail": "equipo-datos@firma.com",
+        "subject": "=[CRITICO] Fallo ETL BI Contable - Etapa {{$json.failed_stage}}",
+        "text": "=El pipeline fallo en la etapa {{$json.failed_stage}} durante la ejecucion {{$json.run_id}}. Revisar Slack #bi-contable-alertas y logs de n8n para mas detalle."
+      },
+      "name": "Email - Notificar fallo critico (respaldo)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2420,
+        700
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "cred_smtp_alertas",
+          "name": "SMTP Alertas BI"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "name": "NoOp - Fin con error (detiene ejecucion)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": "public",
+        "table": "etl_audit_log",
+        "updateKey": "run_id",
+        "columns": "status, finished_at, filas_procesadas"
+      },
+      "name": "Postgres - Log fin exitoso de ejecucion",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5060,
+        40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "cred_dw_postgres",
+          "name": "DW Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#bi-contable-alertas",
+        "text": "✅ ETL BI Contable OK ({{$now}}). Run ID: {{$json.run_id}}. Bronze/Silver/Gold, DW y datasets de Superset actualizados."
+      },
+      "name": "Slack - Notificar exito",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        5280,
+        40
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "cred_slack",
+          "name": "Slack BI"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Cron - Cada Hora (Hechos incrementales)": {
+      "main": [
+        [
+          {
+            "node": "Set - Metadata de ejecucion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cron - Diario 03:00 (Dimensiones + Gold + full refresh)": {
+      "main": [
+        [
+          {
+            "node": "Set - Metadata de ejecucion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Disparo manual (reproceso ad-hoc)": {
+      "main": [
+        [
+          {
+            "node": "Set - Metadata de ejecucion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set - Metadata de ejecucion": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log inicio de ejecucion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Log inicio de ejecucion": {
+      "main": [
+        [
+          {
+            "node": "Bronze - Ingesta incremental",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bronze - Ingesta incremental": {
+      "main": [
+        [
+          {
+            "node": "IF - Bronze OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Bronze OK": {
+      "main": [
+        [
+          {
+            "node": "Data Quality - Conteo filas Bronze",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set - Error en etapa Bronze",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data Quality - Conteo filas Bronze": {
+      "main": [
+        [
+          {
+            "node": "IF - Bronze filas suficientes (>0)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Bronze filas suficientes (>0)": {
+      "main": [
+        [
+          {
+            "node": "Silver - Limpieza y SCD2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set - Error en etapa Bronze",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Silver - Limpieza y SCD2": {
+      "main": [
+        [
+          {
+            "node": "IF - Silver OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Silver OK": {
+      "main": [
+        [
+          {
+            "node": "Data Quality - Nulos criticos Silver",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set - Error en etapa Silver",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data Quality - Nulos criticos Silver": {
+      "main": [
+        [
+          {
+            "node": "IF - Silver sin registros invalidos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Silver sin registros invalidos": {
+      "main": [
+        [
+          {
+            "node": "Gold - Marts de negocio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set - Error en etapa Silver",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gold - Marts de negocio": {
+      "main": [
+        [
+          {
+            "node": "IF - Gold OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Gold OK": {
+      "main": [
+        [
+          {
+            "node": "DW - Ejecutar 01_etl_carga_dimensiones.sql",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Kafka - Publicar alertas de cierre atrasado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set - Error en etapa Gold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DW - Ejecutar 01_etl_carga_dimensiones.sql": {
+      "main": [
+        [
+          {
+            "node": "DW - Ejecutar 02_etl_carga_hechos.sql",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DW - Ejecutar 02_etl_carga_hechos.sql": {
+      "main": [
+        [
+          {
+            "node": "DW - Refresh vistas materializadas vw_ss_*",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DW - Refresh vistas materializadas vw_ss_*": {
+      "main": [
+        [
+          {
+            "node": "IF - Carga DW OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Carga DW OK": {
+      "main": [
+        [
+          {
+            "node": "Set - Lista de datasets Superset a refrescar",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set - Error en etapa Carga DW",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kafka - Publicar alertas de cierre atrasado": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Check saldo_iva negativo",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Postgres - Check cierres pendientes >10 dias",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Check saldo_iva negativo": {
+      "main": [
+        [
+          {
+            "node": "IF - Hay saldo IVA negativo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Hay saldo IVA negativo": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alerta saldo IVA negativo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Check cierres pendientes >10 dias": {
+      "main": [
+        [
+          {
+            "node": "IF - Hay pendientes criticos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Hay pendientes criticos": {
+      "main": [
+        [
+          {
+            "node": "Slack - Alerta cierres pendientes criticos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set - Lista de datasets Superset a refrescar": {
+      "main": [
+        [
+          {
+            "node": "SplitInBatches - Uno por dataset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SplitInBatches - Uno por dataset": {
+      "main": [
+        [
+          {
+            "node": "Superset - Login (obtener token)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Postgres - Log fin exitoso de ejecucion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Superset - Login (obtener token)": {
+      "main": [
+        [
+          {
+            "node": "Superset - Refrescar metadatos de dataset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Superset - Refrescar metadatos de dataset": {
+      "main": [
+        [
+          {
+            "node": "Superset - Invalidar cache (Redis)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Superset - Invalidar cache (Redis)": {
+      "main": [
+        [
+          {
+            "node": "SplitInBatches - Uno por dataset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Log fin exitoso de ejecucion": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notificar exito",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set - Error en etapa Bronze": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log fallo en etapa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set - Error en etapa Silver": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log fallo en etapa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set - Error en etapa Gold": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log fallo en etapa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set - Error en etapa Carga DW": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log fallo en etapa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Log fallo en etapa": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notificar fallo al equipo de datos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Notificar fallo al equipo de datos": {
+      "main": [
+        [
+          {
+            "node": "Email - Notificar fallo critico (respaldo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email - Notificar fallo critico (respaldo)": {
+      "main": [
+        [
+          {
+            "node": "NoOp - Fin con error (detiene ejecucion)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/La_Paz",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "name": "dyjdb-mysql-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.mysql.MySqlConnector",
+    "database.hostname": "host-oltp",
+    "database.port": "3306",
+    "database.user": "debezium_cdc",
+    "database.password": "${env:DEBEZIUM_DB_PASSWORD}",
+    "database.server.id": "184054",
+    "topic.prefix": "dyjdb",
+    "database.include.list": "dyjdb",
+
+    "table.include.list": "dyjdb.ventaestandar,dyjdb.venta,dyjdb.compraestandar,dyjdb.compra,dyjdb.control_registros,dyjdb.control_aprobaciones,dyjdb.kardex_registro,dyjdb.empresa",
+
+    "schema.history.internal.kafka.bootstrap.servers": "kafka:9092",
+    "schema.history.internal.kafka.topic": "schema-changes.dyjdb",
+
+    "include.schema.changes": "true",
+    "snapshot.mode": "initial",
+    "decimal.handling.mode": "string",
+    "time.precision.mode": "connect",
+
+    "transforms": "unwrap",
+    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+    "transforms.unwrap.drop.tombstones": "false",
+    "transforms.unwrap.delete.handling.mode": "rewrite",
+
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "true",
+
+    "errors.tolerance": "all",
+    "errors.deadletterqueue.topic.name": "dyjdb.dlq",
+    "errors.deadletterqueue.topic.replication.factor": "1",
+    "errors.deadletterqueue.context.headers.enable": "true",
+    "errors.log.enable": "true",
+    "errors.log.include.messages": "true"
+  }
+}
+
